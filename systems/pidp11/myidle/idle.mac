@@ -4,11 +4,11 @@
 ; Simple idle loop
 ;
 ; R0 = pattern value
-; R1 = 0177570 (address of switch register)
+; R1 = available for update handler
 ; R2 = counter used for clock divider
 ; R3 = address of update handler
 ; R4 = last value of switch register
-; R5 = available for update handler
+; R5 = 0177570 (address of switch register)
 ; SP = 01000
 ;
 ; Trap vectors:
@@ -58,7 +58,7 @@ START:	MOV	#STACK, SP	; set up stack pointer
 	RESET			; RESET (will trap if in user mode)
 	MOV	#SPL7, @#PSW	; initialize PSW
 
-	MOV	#CSW, R1
+	MOV	#CSW, R5
 	CLR	-(SP)		; create trap frame on stack
 	JSR	PC, INIT	; initialize loop iteration
 IDLE:	WAIT			; wait for next clock interrupt
@@ -68,74 +68,87 @@ IDLE:	WAIT			; wait for next clock interrupt
 
 ; Return from interrupt
 RETURN:	MOV	#CLKIE, @#CLK	; enable interrupt, clear tick status
-	MOV	R0, (R1)	; update display register
+	MOV	R0, (R5)	; update display register
 	RTI
 
 ; Handle interrupt
 CLKINT:	SOB	R2, RETURN	; decrement counter and return if not zero
-	CMP	(R1), R4	; did switch register change?
+	CMP	(R5), R4	; did switch register change?
 	BEQ	NEXT		; no, do next pattern update
-INIT:	MOV	(R1), R4	; current value of switch register
+INIT:	MOV	(R5), R4	; current value of switch register
 	MOV	R4, R3		; compute update handler
-	ASH	#-5, R3
-	BIC	#^C <ENDTBL-TABLE-2>, R3
-	MOV	TABLE(R3), R3
-	MOV	(R3)+, R0	; initialize pattern
-	MOV	(R3)+, R5	; initialize pattern-specific secondary register
-NEXT:	MOV	R4, R2		; set count to <low 6 bits of switch register+1>*2
+	ASH	#-3, R3
+	BIC	#^C <ENDTBL-TABLE-8.>, R3
+	ADD	#TABLE, R3
+	JSR	PC, @T$INIT(R3)	; initialize this handler
+NEXT:	MOV	R4, R2		; set count >low 6 bits of switch register+1>*scale
 	BIC	#^C 77, R2
 	INC	R2
-	ASL	R2
-	JMP	(R3)		; pattern update
+	ASH	T$SCALE(R3), R2
+	JSR	PC, @T$HANDLE(R3)
+	MOV	R0, (R5)	; update display register
+	BR	RETURN
 
-TABLE:	.WORD	PAT00
-	.WORD	PAT01
-	.WORD	PAT02
-	.WORD	PAT03
+; handler table
+
+T$HANDLE = 0			; handler subroutine
+T$INIT = 2			; handler init subroutine
+T$SCALE = 4			; clock scale
+T$UNUSED = 6			; currently unused
+
+TABLE:	.WORD	PAT00, IPAT00, 2, 0
+	.WORD	PAT01, IPAT01, 1, 0
+	.WORD	PAT02, IPAT02, 1, 0
+	.WORD	PAT03, IPAT03, 1, 0
 ENDTBL:
 
-; simple rotate left
-PAT00:	.WORD	177400
-	.WORD	0
-	ASL	R0		; shift left
-	ADC	R0		; end-around carry
-	BR	RETURN
+; Stanford (PDP-10 WAITS) idle pattern
+IPAT00:	CLR	R0		; initialize pattern to zero
+	RTS	PC
 
-; Stanford (PDP-10) idle pattern
-PAT01:	.WORD	0
-	.WORD	0
-	MOV	R0, R5		; get the complement of the 40000 bit
-	COM	R5
-	BIC	#^C 40000, R5
-	ASL	R5		; XOR it into the high-order bit
-	XOR	R5, R0
-	MOV	R0, R5		; get LSB into carry
-	ASR	R5
+PAT00:	MOV	R0, R1		; get the complement of the 40000 bit
+	COM	R1
+	BIC	#^C 40000, R1
+	ASL	R1		; XOR it into the high-order bit
+	XOR	R1, R0
+	MOV	R0, R1
+	ASR	R1		; get LSB into carry
 	ROR	R0		; rotate right, end-around carry
-	BR	RETURN
+	RTS	PC
+
+; simple rotate left
+IPAT01:	MOV	#177400, R0	; initialize pattern
+	RTS	PC
+
+PAT01:	ASL	R0		; shift left
+	ADC	R0		; end-around carry
+	RTS	PC
 
 ; RSX-11M idle pattern
-PAT02:	.WORD	170017
-	.WORD	0
-	MOV	R0,-(SP)
+IPAT02:	MOV	#170017, R0	; initialize pattern
+	RTS	PC
+
+PAT02:	MOV	R0,-(SP)
 	ASLB	(SP)		; shift low byte, shifted out to carry
 	RORB	1(SP)		; rotate high byte and carry bit
 	ADC	(SP)		; propagate carry to lsb
 	MOV	(SP)+,R0
-	BR	RETURN
+	RTS	PC
 
 ; bounce back and forth
-PAT03:	.WORD	1
-	.WORD	1
-	ASH	R5, R0		; shift left (1) or right (-1)
+IPAT03:	MOV	#1, R0		; initialize pattern and direction
+	MOV	R0, R1
+	RTS	PC
+
+PAT03:	ASH	R1, R0		; shift left (1) or right (-1)
 	BVS	2$		; if sign changed, it is now negative
 	BPL	1$		; sign didn't change - check if negative
 	BIC	#100000, R0	; negative - prevent sign extension
-	BR	RETURN
-1$:	BCC	RETURN		; positive - check if we've shifted out the LSB
+	RTS	PC
+1$:	BCC	3$		; positive - check if we've shifted out the LSB
 	ROL	R0		; put bit back in LSB
-2$:	NEG	R5		; reverse direction
-	BR	RETURN
+2$:	NEG	R1		; reverse direction
+3$:	RTS	PC
 
-	.END	0
+	.END	START
 
